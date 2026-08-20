@@ -77,24 +77,45 @@ function SupabaseApp() {
   const [loading, setLoading] = useState(true);
   const [session, setSession] = useState<Session | null>(null);
   const [recovery, setRecovery] = useState(false);
+  const [needsPassword, setNeedsPassword] = useState(false);
 
   useEffect(() => {
     client()
       .auth.getSession()
       .then(async ({ data }) => {
+        if (data.session?.user?.user_metadata?.needs_password) {
+          setNeedsPassword(true);
+          setLoading(false);
+          return;
+        }
         setSession(await resolveSession(data.session?.user?.email));
         setLoading(false);
       });
     // A password-recovery link signs the user in with a recovery session and
-    // fires this event — show the "set a new password" screen.
-    const { data: sub } = client().auth.onAuthStateChange((event) => {
+    // fires this event — show the "set a new password" screen. An invited
+    // partner's first-ever link instead fires a plain SIGNED_IN (Supabase
+    // treats "invite" and "recovery" links differently), so that case is
+    // caught via the needs_password flag set on the user at invite time
+    // (see worker's invitePartner + lib/partners.ts's invitePartnerLogin).
+    const { data: sub } = client().auth.onAuthStateChange((event, newSession) => {
       if (event === "PASSWORD_RECOVERY") setRecovery(true);
+      if (event === "SIGNED_IN" && newSession?.user?.user_metadata?.needs_password) {
+        setNeedsPassword(true);
+      }
     });
     return () => sub.subscription.unsubscribe();
   }, []);
 
   if (recovery) {
     return <SetNewPassword onDone={() => window.location.replace(window.location.origin)} />;
+  }
+  if (needsPassword) {
+    return (
+      <SetNewPassword
+        welcome
+        onDone={() => window.location.replace(window.location.origin)}
+      />
+    );
   }
   if (loading) {
     return <div className="gate">Signing in…</div>;
@@ -218,7 +239,7 @@ function EmailGate({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   );
 }
 
-function SetNewPassword({ onDone }: { onDone: () => void }) {
+function SetNewPassword({ onDone, welcome }: { onDone: () => void; welcome?: boolean }) {
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [err, setErr] = useState("");
@@ -247,7 +268,7 @@ function SetNewPassword({ onDone }: { onDone: () => void }) {
   return (
     <div className="gate">
       <h1>The Nest</h1>
-      <div className="sub">Set a new password</div>
+      <div className="sub">{welcome ? "Welcome — set a password to finish setting up your account" : "Set a new password"}</div>
       <form
         style={{ flexDirection: "column", alignItems: "stretch" }}
         onSubmit={(e) => {

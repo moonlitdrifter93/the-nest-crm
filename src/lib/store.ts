@@ -315,7 +315,9 @@ export async function sendPasswordReset(email: string): Promise<void> {
 }
 
 export async function updatePassword(password: string): Promise<void> {
-  const { error } = await client().auth.updateUser({ password });
+  // Clears the invite flow's needs_password flag (see App.tsx) — a no-op
+  // for a plain password reset, where it was never set.
+  const { error } = await client().auth.updateUser({ password, data: { needs_password: false } });
   if (error) throw new Error(error.message);
 }
 

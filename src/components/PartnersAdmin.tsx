@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   adminAddIntro,
-  createPartnerLogin,
+  invitePartnerLogin,
   deleteEventAttendee,
   deletePartnerEvent,
   loadEventAttendees,
@@ -27,11 +27,6 @@ import {
 import { fmtDate } from "../lib/format";
 import { supabaseEnabled } from "../lib/store";
 import type { Firm } from "../types";
-
-function genPassword(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-  return Array.from({ length: 14 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
-}
 
 /*
  * Team-side admin for the partner portal: manage partners, review their
@@ -603,7 +598,6 @@ function PartnerEditor({
   onSaved: () => void;
 }) {
   const [p, setP] = useState<Partner>({ ...partner });
-  const [password, setPassword] = useState(partner.id ? "" : genPassword());
   const [makeLogin, setMakeLogin] = useState(!partner.id);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -615,22 +609,19 @@ function PartnerEditor({
       setErr("Name and email are required.");
       return;
     }
-    if (isNew && makeLogin && supabaseEnabled && password.length < 8) {
-      setErr("Password must be at least 8 characters.");
-      return;
-    }
     setBusy(true);
     setErr("");
     try {
       await savePartner({ ...p, id: p.id || undefined });
-      // One-click login creation (production only).
+      // One-click invite (production only) — Supabase emails the partner a
+      // link; they set their own password, nobody here ever sees it.
       if (isNew && makeLogin && supabaseEnabled) {
-        await createPartnerLogin(p.email.trim(), password);
+        await invitePartnerLogin(p.email.trim());
         setDone(
-          `Login created. Share these with ${p.name.split(" ")[0]}:\n\n${p.email.trim()}\n${password}\n\nThey sign in at crm.thenest.com.au.`,
+          `Invite sent to ${p.email.trim()}. ${p.name.split(" ")[0]} will get an email to set their own password and sign in at crm.thenest.com.au.`,
         );
         setBusy(false);
-        return; // keep the drawer open so the credentials can be copied
+        return; // keep the drawer open so the confirmation is visible
       }
       onSaved();
     } catch (e) {
@@ -649,7 +640,6 @@ function PartnerEditor({
           <div className="notice" style={{ whiteSpace: "pre-wrap", borderColor: "#2a4a34", color: "#cfe8d5" }}>
             {done}
           </div>
-          <div className="sub">Copy the password now — it isn't stored anywhere and can't be shown again.</div>
           <div className="actions">
             <button className="btn primary" onClick={onSaved}>Done</button>
           </div>
@@ -682,28 +672,24 @@ function PartnerEditor({
             <div className="sect">Portal login</div>
             <label className="tickrow" style={{ marginBottom: 8 }}>
               <input type="checkbox" checked={makeLogin} onChange={(e) => setMakeLogin(e.target.checked)} />
-              Create their sign-in now
+              Send them an invite email now
             </label>
             {makeLogin && (
-              <div className="f full">
-                <label>
-                  Temporary password{" "}
-                  <button className="dbtn" onClick={() => setPassword(genPassword())} title="Regenerate">↻</button>
-                </label>
-                <input value={password} onChange={(e) => setPassword(e.target.value)} />
-                <div className="sub" style={{ marginTop: 4 }}>You'll get the credentials to share after saving.</div>
+              <div className="sub">
+                Supabase emails {p.email.trim() || "them"} a link to set their own password — no password to
+                generate or share.
               </div>
             )}
           </>
         )}
         {isNew && !supabaseEnabled && (
-          <div className="notice">Running in local mode — logins are created only in production.</div>
+          <div className="notice">Running in local mode — invites are sent only in production.</div>
         )}
 
         {err && <div className="err" style={{ color: "var(--red)", marginTop: 8 }}>{err}</div>}
         <div className="actions">
           <button className="btn primary" disabled={busy} onClick={save}>
-            {busy ? "Saving…" : isNew && makeLogin && supabaseEnabled ? "Save & create login" : "Save"}
+            {busy ? "Saving…" : isNew && makeLogin && supabaseEnabled ? "Save & send invite" : "Save"}
           </button>
           <button className="btn" onClick={onClose}>Cancel</button>
         </div>
