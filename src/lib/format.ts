@@ -73,6 +73,15 @@ function estimateContactsFromNote(note?: string): number {
   return Math.min(prose, 10);
 }
 
+// Amounts introduced in upgrade-006 (event fees) are cents + an explicit
+// currency, unlike partner_intros.fee_amount (a bare AUD-implied numeric) —
+// format them with the right symbol so an SGD figure never reads as AUD.
+export function fmtMoney(cents?: number | null, currency: "AUD" | "SGD" = "AUD"): string {
+  if (cents == null) return "—";
+  const symbol = currency === "SGD" ? "S$" : "A$";
+  return `${symbol}${(cents / 100).toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 export function fmtRelative(iso?: string): string {
   const days = daysUntil(iso);
   if (days === null) return "—";

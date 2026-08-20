@@ -39,6 +39,9 @@ export interface PartnerIntro {
   partners?: { name: string } | null;
 }
 
+export type EventStatus = "planned" | "completed" | "cancelled";
+export type Currency = "AUD" | "SGD";
+
 export interface PartnerEvent {
   id?: number;
   partner_id: string;
@@ -49,6 +52,43 @@ export interface PartnerEvent {
   notes?: string;
   created_at?: string;
   partners?: { name: string } | null;
+  // Fund reference (upgrade 006) — a linked firm from this CRM's own firms
+  // table, or freetext for a fund not yet in the CRM. Never both required.
+  firm_id?: string | null;
+  fund_name_freetext?: string | null;
+  // Budget the partner is allocated to run the event (informational — not
+  // a fee owed to them).
+  budget_allocated_cents?: number | null;
+  budget_currency?: Currency;
+  status?: EventStatus;
+  // Gates the S$500 hosting fee — it covers hosting AND follow-up, so it's
+  // only payable once this is set.
+  follow_up_completed_at?: string | null;
+  hosting_fee_amount_cents?: number | null;
+  hosting_fee_currency?: Currency;
+  hosting_fee_status?: FeeStatus;
+}
+
+export type InvestorSource = "nest_sourced" | "partner_sourced";
+
+export interface PartnerEventAttendee {
+  id?: number;
+  event_id: number;
+  name: string;
+  email?: string | null;
+  // Team-set only — RLS refuses a partner insert/update that touches any of
+  // these (see upgrade-006-event-fees.sql).
+  is_qualified_investor: boolean;
+  investor_source?: InvestorSource | null;
+  attendee_fee_amount_cents?: number | null;
+  attendee_fee_currency?: Currency;
+  attendee_fee_status?: FeeStatus;
+  success_fee_pct?: number | null;
+  success_fee_amount_cents?: number | null;
+  success_fee_currency?: Currency;
+  success_fee_status?: FeeStatus;
+  created_by?: string | null;
+  created_at?: string;
 }
 
 /* ---------- current partner (portal side) ---------- */
@@ -161,8 +201,13 @@ export async function loadPartnerEvents(forTeam: boolean): Promise<PartnerEvent[
 }
 
 export async function logPartnerEvent(
-  ev: Pick<PartnerEvent, "partner_id" | "title" | "event_date" | "kind" | "location" | "notes">,
+  ev: Pick<PartnerEvent, "partner_id" | "title" | "event_date" | "kind" | "location" | "notes"> &
+    Partial<Pick<PartnerEvent, "firm_id" | "fund_name_freetext">>,
 ): Promise<void> {
+  // firm_id/fund_name_freetext are fine for a partner to set (informational —
+  // which fund the event is for). budget/status/hosting-fee are NOT sent
+  // here at all — RLS's "partner logs events" check would refuse anything
+  // but their column defaults, and the team sets those via updateEventDetails.
   const { error } = await client().from("partner_events").insert({
     partner_id: ev.partner_id,
     title: ev.title,
@@ -170,6 +215,8 @@ export async function logPartnerEvent(
     kind: ev.kind ?? null,
     location: ev.location ?? null,
     notes: ev.notes ?? null,
+    firm_id: ev.firm_id ?? null,
+    fund_name_freetext: ev.fund_name_freetext ?? null,
   });
   if (error) throw new Error(`Log event failed: ${error.message}`);
 }
@@ -177,6 +224,84 @@ export async function logPartnerEvent(
 export async function deletePartnerEvent(id: number): Promise<void> {
   const { error } = await client().from("partner_events").delete().eq("id", id);
   if (error) throw new Error(`Delete failed: ${error.message}`);
+}
+
+// Team-only: budget, status, follow-up completion, hosting fee. RLS's
+// "admin all events" policy is the actual enforcement point.
+export async function updateEventDetails(
+  event: Pick<PartnerEvent, "id"> &
+    Partial<
+      Pick<
+        PartnerEvent,
+        | "firm_id"
+        | "fund_name_freetext"
+        | "budget_allocated_cents"
+        | "budget_currency"
+        | "status"
+        | "follow_up_completed_at"
+        | "hosting_fee_amount_cents"
+        | "hosting_fee_currency"
+        | "hosting_fee_status"
+      >
+    >,
+): Promise<void> {
+  const { id, ...changes } = event;
+  const { error } = await client().from("partner_events").update(changes).eq("id", id);
+  if (error) throw new Error(`Update event failed: ${error.message}`);
+}
+
+/* ---------- event attendees ---------- */
+
+export async function loadEventAttendees(eventId: number): Promise<PartnerEventAttendee[]> {
+  if (!supabaseEnabled) return [];
+  const { data, error } = await client()
+    .from("partner_event_attendees")
+    .select("*")
+    .eq("event_id", eventId)
+    .order("created_at", { ascending: true });
+  if (error) return [];
+  return (data ?? []) as PartnerEventAttendee[];
+}
+
+// Partner (or team) side: name/email only. RLS's "partner logs own
+// attendees" check refuses anything else for a non-team caller.
+export async function addEventAttendee(
+  attendee: Pick<PartnerEventAttendee, "event_id" | "name" | "email">,
+): Promise<void> {
+  const { error } = await client().from("partner_event_attendees").insert({
+    event_id: attendee.event_id,
+    name: attendee.name,
+    email: attendee.email ?? null,
+  });
+  if (error) throw new Error(`Add attendee failed: ${error.message}`);
+}
+
+// Team-only: qualification, investor source, attendee fee, success fee.
+export async function updateEventAttendee(
+  attendee: Pick<PartnerEventAttendee, "id"> &
+    Partial<
+      Pick<
+        PartnerEventAttendee,
+        | "is_qualified_investor"
+        | "investor_source"
+        | "attendee_fee_amount_cents"
+        | "attendee_fee_currency"
+        | "attendee_fee_status"
+        | "success_fee_pct"
+        | "success_fee_amount_cents"
+        | "success_fee_currency"
+        | "success_fee_status"
+      >
+    >,
+): Promise<void> {
+  const { id, ...changes } = attendee;
+  const { error } = await client().from("partner_event_attendees").update(changes).eq("id", id);
+  if (error) throw new Error(`Update attendee failed: ${error.message}`);
+}
+
+export async function deleteEventAttendee(id: number): Promise<void> {
+  const { error } = await client().from("partner_event_attendees").delete().eq("id", id);
+  if (error) throw new Error(`Delete attendee failed: ${error.message}`);
 }
 
 // Admin: create an introduction on a partner's behalf (allocate).

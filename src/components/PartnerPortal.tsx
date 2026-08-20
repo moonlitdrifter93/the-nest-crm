@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  addEventAttendee,
   collateralUrl,
   loadCollateral,
+  loadEventAttendees,
   loadIntros,
   loadPartnerEvents,
   logPartnerEvent,
@@ -11,9 +13,10 @@ import {
   type IntroStatus,
   type Partner,
   type PartnerEvent,
+  type PartnerEventAttendee,
   type PartnerIntro,
 } from "../lib/partners";
-import { fmtDate } from "../lib/format";
+import { fmtDate, fmtMoney } from "../lib/format";
 
 /*
  * Partner portal — Base44-style light layout: left sidebar + dashboard,
@@ -365,16 +368,120 @@ function Events({ events, partner, onDone }: { events: PartnerEvent[]; partner: 
 }
 
 function EventRow({ e }: { e: PartnerEvent }) {
+  const [expanded, setExpanded] = useState(false);
+  const [attendees, setAttendees] = useState<PartnerEventAttendee[]>([]);
+  const [adding, setAdding] = useState(false);
+
+  const refreshAttendees = () => {
+    if (e.id) loadEventAttendees(e.id).then(setAttendees).catch(() => {});
+  };
+  useEffect(() => {
+    if (expanded) refreshAttendees();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded]);
+
+  const fundLabel = e.fund_name_freetext || (e.firm_id ? "Linked fund" : null);
+  const qualifiedCount = attendees.filter((a) => a.is_qualified_investor).length;
+
   return (
-    <div className="pfeed">
-      <div className="fic">📅</div>
-      <div>
-        <div className="ft">
-          {e.kind && <span className="ptag" style={{ marginRight: 8 }}>{e.kind}</span>}
-          {e.title}
+    <div className="pfeed" style={{ flexDirection: "column", alignItems: "stretch" }}>
+      <div style={{ display: "flex", gap: 10 }}>
+        <div className="fic">📅</div>
+        <div style={{ flex: 1 }}>
+          <div className="ft">
+            {e.kind && <span className="ptag" style={{ marginRight: 8 }}>{e.kind}</span>}
+            {e.title}
+            {e.status && e.status !== "planned" && (
+              <span className="ptag" style={{ marginLeft: 8 }}>{e.status}</span>
+            )}
+          </div>
+          <div className="fd">
+            {[e.event_date ? fmtDate(e.event_date) : null, fundLabel, e.location].filter(Boolean).join(" · ")}
+          </div>
+          {(e.budget_allocated_cents != null || e.hosting_fee_status) && (
+            <div className="fd">
+              {e.budget_allocated_cents != null && `Budget: ${fmtMoney(e.budget_allocated_cents, e.budget_currency)}`}
+              {e.budget_allocated_cents != null && e.hosting_fee_status && " · "}
+              {e.hosting_fee_status && `Hosting fee: ${e.hosting_fee_status}`}
+            </div>
+          )}
         </div>
-        <div className="fd">{[e.event_date ? fmtDate(e.event_date) : null, e.location].filter(Boolean).join(" · ")}</div>
+        <button className="plink" onClick={() => setExpanded((v) => !v)}>
+          {expanded ? "Hide attendees" : "Attendees"}
+        </button>
       </div>
+
+      {expanded && (
+        <div style={{ marginTop: 10, paddingLeft: 34 }}>
+          {attendees.length > 0 && (
+            <div className="fd" style={{ marginBottom: 6 }}>
+              {attendees.length} attendee{attendees.length === 1 ? "" : "s"}
+              {qualifiedCount > 0 && ` · ${qualifiedCount} qualified`}
+            </div>
+          )}
+          {attendees.map((a) => (
+            <div key={a.id} className="fd" style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", gap: 12 }}>
+              <span>{a.name}</span>
+              <span>{a.is_qualified_investor ? "Qualified" : "—"}</span>
+              <span>
+                {a.attendee_fee_amount_cents != null
+                  ? `${fmtMoney(a.attendee_fee_amount_cents, a.attendee_fee_currency)} · ${a.attendee_fee_status}`
+                  : "—"}
+              </span>
+              <span>
+                {a.success_fee_amount_cents != null
+                  ? `Success: ${fmtMoney(a.success_fee_amount_cents, a.success_fee_currency)} (${a.success_fee_pct}%) · ${a.success_fee_status}`
+                  : ""}
+              </span>
+            </div>
+          ))}
+          {attendees.length === 0 && <div className="fd">No attendees logged yet.</div>}
+          {adding ? (
+            <AddAttendee
+              eventId={e.id!}
+              onClose={() => setAdding(false)}
+              onDone={() => {
+                setAdding(false);
+                refreshAttendees();
+              }}
+            />
+          ) : (
+            <button className="plink" onClick={() => setAdding(true)}>+ Add attendee</button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AddAttendee({ eventId, onClose, onDone }: { eventId: number; onClose: () => void; onDone: () => void }) {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  async function submit() {
+    if (!name.trim()) {
+      setErr("Add a name.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await addEventAttendee({ event_id: eventId, name: name.trim(), email: email.trim() || null });
+      onDone();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Failed");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "flex-start" }}>
+      <input className="pinput" style={{ maxWidth: 160 }} placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} />
+      <input className="pinput" style={{ maxWidth: 200 }} placeholder="Email (optional)" value={email} onChange={(e) => setEmail(e.target.value)} />
+      <button className="pbtn teal" disabled={busy} onClick={submit}>{busy ? "Adding…" : "Add"}</button>
+      <button className="pbtn ghost" onClick={onClose}>Cancel</button>
+      {err && <div style={{ color: "#dc2626", fontSize: 12 }}>{err}</div>}
     </div>
   );
 }
@@ -383,6 +490,7 @@ function AddEvent({ partner, onClose, onDone }: { partner: Partner; onClose: () 
   const [title, setTitle] = useState("");
   const [date, setDate] = useState("");
   const [kind, setKind] = useState("");
+  const [fund, setFund] = useState("");
   const [location, setLocation] = useState("");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
@@ -395,7 +503,15 @@ function AddEvent({ partner, onClose, onDone }: { partner: Partner; onClose: () 
     }
     setBusy(true);
     try {
-      await logPartnerEvent({ partner_id: partner.id, title: title.trim(), event_date: date, kind: kind.trim(), location: location.trim(), notes: notes.trim() });
+      await logPartnerEvent({
+        partner_id: partner.id,
+        title: title.trim(),
+        event_date: date,
+        kind: kind.trim(),
+        location: location.trim(),
+        notes: notes.trim(),
+        fund_name_freetext: fund.trim() || null,
+      });
       onDone();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed");
@@ -409,6 +525,8 @@ function AddEvent({ partner, onClose, onDone }: { partner: Partner; onClose: () 
         <h3>Log event</h3>
         <label className="plabel">Title</label>
         <input className="pinput" value={title} onChange={(e) => setTitle(e.target.value)} />
+        <label className="plabel" style={{ marginTop: 10 }}>Fund (optional)</label>
+        <input className="pinput" placeholder="Which fund is this event for?" value={fund} onChange={(e) => setFund(e.target.value)} />
         <label className="plabel" style={{ marginTop: 10 }}>Date</label>
         <input className="pinput" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         <label className="plabel" style={{ marginTop: 10 }}>Type (optional)</label>

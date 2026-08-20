@@ -2,18 +2,26 @@ import { useEffect, useMemo, useState } from "react";
 import {
   adminAddIntro,
   createPartnerLogin,
+  deleteEventAttendee,
   deletePartnerEvent,
+  loadEventAttendees,
   loadIntros,
   loadPartnerEvents,
   loadPartners,
   logPartnerEvent,
   savePartner,
+  updateEventAttendee,
+  updateEventDetails,
   updateIntro,
+  type Currency,
+  type EventStatus,
   type IntroKind,
   type IntroStatus,
   type FeeStatus,
+  type InvestorSource,
   type Partner,
   type PartnerEvent,
+  type PartnerEventAttendee,
   type PartnerIntro,
 } from "../lib/partners";
 import { fmtDate } from "../lib/format";
@@ -32,6 +40,11 @@ function genPassword(): string {
 
 const INTRO_STATUSES: IntroStatus[] = ["Submitted", "In progress", "Met", "Converted", "Declined"];
 const FEE_STATUSES: FeeStatus[] = ["Pending", "Agreed", "Invoiced", "Paid", "N/A"];
+const EVENT_STATUSES: EventStatus[] = ["planned", "completed", "cancelled"];
+const INVESTOR_SOURCES: { value: InvestorSource; label: string; defaultPct: number }[] = [
+  { value: "nest_sourced", label: "Nest investor (30%)", defaultPct: 30 },
+  { value: "partner_sourced", label: "Their investor (70%)", defaultPct: 70 },
+];
 
 export function PartnersAdmin({ firms }: { firms: Firm[] }) {
   const [partners, setPartners] = useState<Partner[]>([]);
@@ -92,44 +105,7 @@ export function PartnersAdmin({ firms }: { firms: Firm[] }) {
           <button className="btn primary" style={{ marginBottom: 12 }} onClick={() => setAllocEvent(true)}>
             + Allocate event to a partner
           </button>
-          <div className="tbl-wrap">
-            <table className="grid">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Event</th>
-                  <th>Partner</th>
-                  <th>Type</th>
-                  <th>Location</th>
-                  <th>Notes</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {events.map((e) => (
-                  <tr key={e.id}>
-                    <td className="mono">{e.event_date ? fmtDate(e.event_date) : "—"}</td>
-                    <td>{e.title}</td>
-                    <td>{e.partners?.name ?? "—"}</td>
-                    <td>{e.kind || "—"}</td>
-                    <td>{e.location || "—"}</td>
-                    <td><span className="sub">{e.notes || ""}</span></td>
-                    <td>
-                      <button
-                        className="dbtn danger"
-                        onClick={() => {
-                          if (e.id && window.confirm(`Delete "${e.title}"?`)) deletePartnerEvent(e.id).then(refresh).catch(() => {});
-                        }}
-                      >
-                        ×
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {events.length === 0 && <div className="empty">No events yet.</div>}
-          </div>
+          <EventsAdmin events={events} firms={firms} onSaved={refresh} />
         </>
       )}
 
@@ -287,6 +263,246 @@ function AllocateIntro({ partners, onClose, onSaved }: { partners: Partner[]; on
         </div>
       </div>
     </>
+  );
+}
+
+function EventsAdmin({
+  events,
+  firms,
+  onSaved,
+}: {
+  events: PartnerEvent[];
+  firms: Firm[];
+  onSaved: () => void;
+}) {
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const firmOptions = useMemo(() => [...firms].sort((a, b) => a.name.localeCompare(b.name)), [firms]);
+
+  async function patch(event: PartnerEvent, changes: Partial<PartnerEvent>) {
+    if (!event.id) return;
+    await updateEventDetails({ id: event.id, ...changes }).catch(() => {});
+    onSaved();
+  }
+
+  return (
+    <div className="tbl-wrap">
+      <table className="grid">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Event</th>
+            <th>Partner</th>
+            <th>Fund</th>
+            <th>Budget</th>
+            <th>Status</th>
+            <th>Follow-up done</th>
+            <th>Hosting fee</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {events.map((e) => (
+            <>
+              <tr key={e.id}>
+                <td className="mono">{e.event_date ? fmtDate(e.event_date) : "—"}</td>
+                <td>
+                  {e.title}
+                  {e.kind && <div className="sub">{e.kind}</div>}
+                </td>
+                <td>{e.partners?.name ?? "—"}</td>
+                <td>
+                  <select
+                    value={e.firm_id ?? ""}
+                    onChange={(ev) => patch(e, { firm_id: ev.target.value || null })}
+                    style={{ marginBottom: 4 }}
+                  >
+                    <option value="">{e.fund_name_freetext || "— link a firm —"}</option>
+                    {firmOptions.map((f) => (
+                      <option key={f.id} value={f.id}>{f.name}</option>
+                    ))}
+                  </select>
+                </td>
+                <td>
+                  <input
+                    className="mono"
+                    style={{ width: 80 }}
+                    type="number"
+                    defaultValue={e.budget_allocated_cents != null ? e.budget_allocated_cents / 100 : ""}
+                    onBlur={(ev) => {
+                      const v = ev.target.value ? Math.round(Number(ev.target.value) * 100) : null;
+                      if (v !== (e.budget_allocated_cents ?? null)) patch(e, { budget_allocated_cents: v });
+                    }}
+                  />
+                  <select
+                    value={e.budget_currency ?? "SGD"}
+                    onChange={(ev) => patch(e, { budget_currency: ev.target.value as Currency })}
+                  >
+                    <option value="SGD">SGD</option>
+                    <option value="AUD">AUD</option>
+                  </select>
+                </td>
+                <td>
+                  <select value={e.status ?? "planned"} onChange={(ev) => patch(e, { status: ev.target.value as EventStatus })}>
+                    {EVENT_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </td>
+                <td>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(e.follow_up_completed_at)}
+                    onChange={(ev) => patch(e, { follow_up_completed_at: ev.target.checked ? new Date().toISOString() : null })}
+                  />
+                </td>
+                <td>
+                  <input
+                    className="mono"
+                    style={{ width: 70 }}
+                    type="number"
+                    defaultValue={e.hosting_fee_amount_cents != null ? e.hosting_fee_amount_cents / 100 : ""}
+                    onBlur={(ev) => {
+                      const v = ev.target.value ? Math.round(Number(ev.target.value) * 100) : null;
+                      if (v !== (e.hosting_fee_amount_cents ?? null)) patch(e, { hosting_fee_amount_cents: v });
+                    }}
+                  />
+                  <select
+                    value={e.hosting_fee_status ?? "Pending"}
+                    onChange={(ev) => patch(e, { hosting_fee_status: ev.target.value as FeeStatus })}
+                  >
+                    {FEE_STATUSES.map((s) => <option key={s}>{s}</option>)}
+                  </select>
+                </td>
+                <td style={{ display: "flex", gap: 4 }}>
+                  <button className="dbtn" onClick={() => setExpandedId(expandedId === e.id ? null : (e.id ?? null))}>
+                    {expandedId === e.id ? "▲" : "▼"}
+                  </button>
+                  <button
+                    className="dbtn danger"
+                    onClick={() => {
+                      if (e.id && window.confirm(`Delete "${e.title}"?`)) deletePartnerEvent(e.id).then(onSaved).catch(() => {});
+                    }}
+                  >
+                    ×
+                  </button>
+                </td>
+              </tr>
+              {expandedId === e.id && e.id && (
+                <tr>
+                  <td colSpan={9} style={{ background: "var(--bg2, #14181c)" }}>
+                    <EventAttendeesAdmin eventId={e.id} />
+                  </td>
+                </tr>
+              )}
+            </>
+          ))}
+        </tbody>
+      </table>
+      {events.length === 0 && <div className="empty">No events yet.</div>}
+    </div>
+  );
+}
+
+function EventAttendeesAdmin({ eventId }: { eventId: number }) {
+  const [attendees, setAttendees] = useState<PartnerEventAttendee[]>([]);
+
+  const refresh = () => loadEventAttendees(eventId).then(setAttendees).catch(() => {});
+  useEffect(() => {
+    refresh();
+  }, [eventId]);
+
+  async function patch(a: PartnerEventAttendee, changes: Partial<PartnerEventAttendee>) {
+    if (!a.id) return;
+    await updateEventAttendee({ id: a.id, ...changes }).catch(() => {});
+    refresh();
+  }
+
+  if (attendees.length === 0) {
+    return <div className="empty" style={{ padding: 8 }}>No attendees logged yet.</div>;
+  }
+
+  return (
+    <table className="grid" style={{ margin: "6px 0" }}>
+      <thead>
+        <tr>
+          <th>Attendee</th>
+          <th>Qualified</th>
+          <th>Investor source</th>
+          <th>Attendee fee</th>
+          <th>Success fee</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {attendees.map((a) => (
+          <tr key={a.id}>
+            <td>
+              {a.name}
+              {a.email && <div className="sub">{a.email}</div>}
+            </td>
+            <td>
+              <input
+                type="checkbox"
+                checked={a.is_qualified_investor}
+                onChange={(e) => patch(a, { is_qualified_investor: e.target.checked })}
+              />
+            </td>
+            <td>
+              <select
+                value={a.investor_source ?? ""}
+                onChange={(e) => {
+                  const source = (e.target.value || null) as InvestorSource | null;
+                  const preset = INVESTOR_SOURCES.find((s) => s.value === source);
+                  patch(a, { investor_source: source, success_fee_pct: preset?.defaultPct ?? null });
+                }}
+              >
+                <option value="">— not set —</option>
+                {INVESTOR_SOURCES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+              </select>
+            </td>
+            <td>
+              <input
+                className="mono"
+                style={{ width: 70 }}
+                type="number"
+                defaultValue={a.attendee_fee_amount_cents != null ? a.attendee_fee_amount_cents / 100 : ""}
+                onBlur={(e) => {
+                  const v = e.target.value ? Math.round(Number(e.target.value) * 100) : null;
+                  if (v !== (a.attendee_fee_amount_cents ?? null)) patch(a, { attendee_fee_amount_cents: v });
+                }}
+              />
+              <select value={a.attendee_fee_status ?? "Pending"} onChange={(e) => patch(a, { attendee_fee_status: e.target.value as FeeStatus })}>
+                {FEE_STATUSES.map((s) => <option key={s}>{s}</option>)}
+              </select>
+            </td>
+            <td>
+              <input
+                className="mono"
+                style={{ width: 70 }}
+                type="number"
+                defaultValue={a.success_fee_amount_cents != null ? a.success_fee_amount_cents / 100 : ""}
+                onBlur={(e) => {
+                  const v = e.target.value ? Math.round(Number(e.target.value) * 100) : null;
+                  if (v !== (a.success_fee_amount_cents ?? null)) patch(a, { success_fee_amount_cents: v });
+                }}
+              />
+              {a.success_fee_pct != null && <span className="sub"> {a.success_fee_pct}%</span>}
+              <select value={a.success_fee_status ?? "Pending"} onChange={(e) => patch(a, { success_fee_status: e.target.value as FeeStatus })}>
+                {FEE_STATUSES.map((s) => <option key={s}>{s}</option>)}
+              </select>
+            </td>
+            <td>
+              <button
+                className="dbtn danger"
+                onClick={() => {
+                  if (a.id && window.confirm(`Remove ${a.name}?`)) deleteEventAttendee(a.id).then(refresh).catch(() => {});
+                }}
+              >
+                ×
+              </button>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
